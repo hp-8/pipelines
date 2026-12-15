@@ -53,6 +53,26 @@ group_type_to_dsl_class = {
 }
 
 
+def _check_int_fits_in_double(value: int) -> None:
+    """Raises if an int would change when stored as a protobuf number.
+
+    google.protobuf.Value stores numbers as doubles, so ints that a double
+    cannot represent exactly (for example most values above 2**53) would
+    otherwise be rounded without any error.
+    """
+    try:
+        fits = int(float(value)) == value
+    except OverflowError:
+        fits = False
+    if not fits:
+        raise ValueError(
+            f'Integer value {value} cannot be represented exactly in the '
+            'pipeline spec, which stores numbers as 64-bit floats, and would '
+            'be silently changed. Integers between -(2**53 - 1) and '
+            '2**53 - 1 are always safe. Pass larger values as a str instead.'
+        )
+
+
 def to_protobuf_value(
     value: Optional[type_utils.PARAMETER_TYPES],
 ) -> struct_pb2.Value:
@@ -75,7 +95,10 @@ def to_protobuf_value(
         return struct_pb2.Value(bool_value=value)
     elif isinstance(value, str):
         return struct_pb2.Value(string_value=value)
-    elif isinstance(value, (int, float)):
+    elif isinstance(value, int):
+        _check_int_fits_in_double(value)
+        return struct_pb2.Value(number_value=value)
+    elif isinstance(value, float):
         return struct_pb2.Value(number_value=value)
     elif isinstance(value, dict):
         return struct_pb2.Value(
@@ -1092,6 +1115,10 @@ def _fill_in_component_input_default_value(
         input_name
     ].parameter_type
     if pipeline_spec_pb2.ParameterType.NUMBER_INTEGER == parameter_type:
+        if isinstance(default_value, int) and not isinstance(
+            default_value, bool
+        ):
+            _check_int_fits_in_double(default_value)
         component_spec.input_definitions.parameters[
             input_name
         ].default_value.number_value = default_value

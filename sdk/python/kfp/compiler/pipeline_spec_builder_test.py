@@ -176,6 +176,92 @@ class PipelineSpecBuilderTest(parameterized.TestCase):
             ),
         )
 
+    @parameterized.parameters(
+        0,
+        -1,
+        2**53 - 1,
+        -(2**53 - 1),
+        2**53,
+        2**60,
+    )
+    def test_to_protobuf_value_keeps_exact_ints(self, value):
+        result = pipeline_spec_builder.to_protobuf_value(value)
+        self.assertEqual(int(result.number_value), value)
+
+    @parameterized.parameters(
+        2**53 + 1,
+        -(2**53 + 1),
+        1765630000123456789,
+        10**400,
+    )
+    def test_to_protobuf_value_rejects_ints_that_lose_precision(self, value):
+        with self.assertRaisesRegex(
+            ValueError, 'cannot be represented exactly'
+        ):
+            pipeline_spec_builder.to_protobuf_value(value)
+
+    def test_to_protobuf_value_rejects_nested_ints_that_lose_precision(self):
+        with self.assertRaisesRegex(
+            ValueError, 'cannot be represented exactly'
+        ):
+            pipeline_spec_builder.to_protobuf_value({'a': [1, 2**53 + 1]})
+
+    def test_to_protobuf_value_keeps_large_floats(self):
+        self.assertEqual(
+            pipeline_spec_builder.to_protobuf_value(1e300).number_value, 1e300
+        )
+
+    def test_pipeline_rejects_int_default_that_loses_precision(self):
+
+        @dsl.component
+        def show(x: int) -> int:
+            return x
+
+        # The pipeline spec is built when the function is decorated, so the
+        # error is raised at definition time, before Compiler().compile().
+        with self.assertRaisesRegex(
+            ValueError, 'cannot be represented exactly'
+        ):
+
+            @dsl.pipeline
+            def p(ts: int = 1765630000123456789):
+                show(x=ts)
+
+    def test_pipeline_keeps_safe_int_default(self):
+
+        @dsl.component
+        def show(x: int) -> int:
+            return x
+
+        @dsl.pipeline
+        def p(ts: int = 2**53 - 1):
+            show(x=ts)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, 'p.yaml')
+            compiler.Compiler().compile(p, path)
+            with open(path) as f:
+                spec = yaml.safe_load(f)
+        default = spec['root']['inputDefinitions']['parameters']['ts'][
+            'defaultValue'
+        ]
+        self.assertEqual(int(default), 2**53 - 1)
+
+    def test_pipeline_rejects_int_task_constant_that_loses_precision(self):
+
+        @dsl.component
+        def show(x: int) -> int:
+            return x
+
+        # Task constants are also converted when the function is decorated.
+        with self.assertRaisesRegex(
+            ValueError, 'cannot be represented exactly'
+        ):
+
+            @dsl.pipeline
+            def p():
+                show(x=2**53 + 1)
+
     def test_merge_deployment_spec_and_component_spec(self):
         main_deployment_config = pipeline_spec_pb2.PipelineDeploymentConfig()
         main_deployment_config.executors['exec-1'].CopyFrom(
